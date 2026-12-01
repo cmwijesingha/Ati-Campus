@@ -185,11 +185,11 @@ const firebaseConfig = {
    COLLECTION / FIELD NAMES  –  change these to match your Android app
    ==================================================================== */
 const C = {
-  users: "users",              // doc id = uid : { name, email, photo, batch, lastActive }
-  notes: "notes",              // { name, type:"folder"|"file", parentId (null = root), url }
-  papers: "pastPapers",        // same shape as notes
-  messages: "messages",        // { text, uid, name, photo, createdAt }
-  news: "announcements"        // { title, body, createdAt }
+  users: "Users",
+  notes: "Notes",
+  papers: "PastPapers",
+  messages: "Chats",
+  news: "Announcements"        // { title, message, timestamp (ms), publisher, photoUrl, isEvent, eventDate... }
 };
 
 const app = initializeApp(firebaseConfig);
@@ -231,12 +231,12 @@ onAuthStateChanged(auth, async u => {
 /* ---------------- badges (unread counts) ---------------- */
 const counts = { chat:0, news:0 };
 function watchBadges(){
-  const watch = (col, key, seenKey) => onSnapshot(query(collection(db,col), orderBy("createdAt","desc"), limit(100)), snap => {
+  const watch = (col, key, seenKey, tf) => onSnapshot(query(collection(db,col), orderBy(tf,"desc"), limit(100)), snap => {
     const seen = ls.get(seenKey);
-    counts[key] = snap.docs.filter(d => ms(d.data().createdAt) > seen && d.data().uid !== user?.uid).length;
+    counts[key] = snap.docs.filter(d => ms(d.data()[tf]) > seen && d.data().uid !== user?.uid).length;
     paintBadges();
   }, ()=>{});
-  badgeUnsubs.push(watch(C.messages,"chat","seen_chat"), watch(C.news,"news","seen_news"));
+  badgeUnsubs.push(watch(C.messages,"chat","seen_chat","createdAt"), watch(C.news,"news","seen_news","timestamp"));
 }
 function paintBadges(){
   document.querySelectorAll("[data-badge]").forEach(el => {
@@ -339,9 +339,11 @@ function chat(){
 /* ---------------- announcements ---------------- */
 function news(){
   view.innerHTML = `<h1 class="page">Campus announcements</h1><p class="lead">Latest notices from the campus.</p><div class="list" id="list"></div>`;
-  unsubs.push(onSnapshot(query(collection(db,C.news), orderBy("createdAt","desc"), limit(50)), snap => {
+  unsubs.push(onSnapshot(query(collection(db,C.news), orderBy("timestamp","desc"), limit(50)), snap => {
     $("#list").innerHTML = snap.docs.map(d => { const a = d.data();
-      return `<article class="post"><h3>${esc(a.title)}</h3><small>${ago(a.createdAt)}</small><p>${esc(a.body)}</p></article>`; }).join("")
+      const ev = a.isEvent ? `<p><b>Event:</b> ${esc([a.eventDate,a.eventTime,a.eventVenue].filter(Boolean).join(" · "))}</p>` : "";
+      const img = a.photoUrl ? `<img src="${esc(a.photoUrl)}" alt="" style="max-width:100%;border-radius:10px;margin-top:10px">` : "";
+      return `<article class="post"><h3>${esc(a.title)}</h3><small>${ago(a.timestamp)}</small><p>${esc(a.message)}</p>${ev}${img}</article>`; }).join("")
       || `<div class="empty">No announcements right now.</div>`;
     ls.set("seen_news", Date.now()); counts.news = 0; paintBadges();
   }, ()=>{ $("#list").innerHTML = `<div class="empty">Could not load announcements.</div>`; }));
