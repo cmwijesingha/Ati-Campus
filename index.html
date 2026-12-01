@@ -224,7 +224,6 @@ onAuthStateChanged(auth, async u => {
   $("#app").classList.toggle("hidden", !u);
   if(!u) return;
   $("#meImg").src = u.photoURL || ""; $("#meName").textContent = u.displayName || "Student"; $("#meMail").textContent = u.email;
-  try { await setDoc(doc(db, C.users, u.uid), { name:u.displayName||"", email:u.email, photo:u.photoURL||"", lastActive:serverTimestamp() }, { merge:true }); } catch(e){ console.warn(e); }
   watchBadges(); route();
 });
 
@@ -236,7 +235,7 @@ function watchBadges(){
     counts[key] = snap.docs.filter(d => ms(d.data()[tf]) > seen && d.data().uid !== user?.uid).length;
     paintBadges();
   }, ()=>{});
-  badgeUnsubs.push(watch(C.messages,"chat","seen_chat","createdAt"), watch(C.news,"news","seen_news","timestamp"));
+  badgeUnsubs.push(watch(C.news,"news","seen_news","timestamp"));
 }
 function paintBadges(){
   document.querySelectorAll("[data-badge]").forEach(el => {
@@ -271,9 +270,10 @@ function home(){
       <a class="tile t-news" href="#/news"><i>A</i><b>Campus announcements</b><span>Latest from the campus</span><em class="badge hidden" data-badge="news"></em></a>
     </div>`;
   paintBadges();
-  unsubs.push(onSnapshot(query(collection(db,C.users), orderBy("lastActive","desc"), limit(12)), snap => {
-    $("#strip").innerHTML = snap.docs.map(d => {
-      const s = d.data(), n = s.name || "Student";
+  unsubs.push(onSnapshot(collection(db,C.users), snap => {
+    const L = s => ms(s.lastActive ?? s.lastSeen ?? s.lastLogin ?? s.timestamp);
+    $("#strip").innerHTML = snap.docs.map(d => d.data()).sort((a,b)=>L(b)-L(a)).slice(0,12).map(s => {
+      const n = s.name || s.displayName || s.fullName || "Student"; s = { ...s, photo: s.photo ?? s.photoUrl ?? s.profilePicture, lastActive: L(s) };
       const pic = s.photo ? `<img class="avatar" src="${esc(s.photo)}" alt="" referrerpolicy="no-referrer">` : `<div class="avatar">${esc(n[0]||"?")}</div>`;
       return `<div class="stu">${pic}<b>${esc(n)}</b><small>${esc(s.batch||"")} ${ago(s.lastActive)}</small></div>`;
     }).join("") || `<div class="empty">No one yet.</div>`;
@@ -281,9 +281,11 @@ function home(){
 }
 
 /* ---------------- notes & past papers (folder browser) ---------------- */
+const isFolder = it => String(it.itemType||it.type||"").toUpperCase() === "FOLDER";
+const nameOf = it => it.title || it.name || "Untitled";
 function icoFor(it){
-  if(it.type === "folder") return `<div class="ico">DIR</div>`;
-  const ext = (it.name||"").split(".").pop().toLowerCase();
+  if(isFolder(it)) return `<div class="ico">DIR</div>`;
+  const ext = nameOf(it).split(".").pop().toLowerCase();
   const cls = ext==="pdf"?"pdf":/docx?/.test(ext)?"doc":/xlsx?|csv/.test(ext)?"xls":"file";
   return `<div class="ico ${cls}">${esc(ext.slice(0,4).toUpperCase())}</div>`;
 }
@@ -297,14 +299,17 @@ function files(col, title, lead){
       <div class="crumbs">${stack.map((s,i)=> i===stack.length-1 ? `<span class="cur">${esc(s.name)}</span>` : `<button data-i="${i}">${esc(s.name)}</button><span>/</span>`).join("")}</div>
       <div class="list" id="list"><div class="empty">Loading…</div></div>`;
     view.querySelectorAll(".crumbs button").forEach(b => b.onclick = () => { stack.length = Number(b.dataset.i)+1; draw(); });
-    unsubs.push(onSnapshot(query(collection(db,col), where("parentId","==",here.id)), snap => {
-      const items = snap.docs.map(d => ({ id:d.id, ...d.data() }))
-        .sort((a,b) => (a.type==="folder"?0:1)-(b.type==="folder"?0:1) || String(a.name).localeCompare(String(b.name), undefined, {numeric:true}));
+    unsubs.push(onSnapshot(collection(db,col), snap => {
+      const all = snap.docs.map(d => ({ id:d.id, ...d.data() }));
+      const ids = new Set(all.map(x => x.id));
+      const items = all
+        .filter(it => here.id === null ? !ids.has(it.parentFolderId) : it.parentFolderId === here.id)
+        .sort((a,b) => (isFolder(a)?0:1)-(isFolder(b)?0:1) || nameOf(a).localeCompare(nameOf(b), undefined, {numeric:true}));
       const list = $("#list");
       if(!items.length){ list.innerHTML = `<div class="empty">Nothing in this folder yet.</div>`; return; }
-      list.innerHTML = items.map(it => it.type==="folder"
-        ? `<button class="row" data-id="${esc(it.id)}" data-name="${esc(it.name)}">${icoFor(it)}<div><b>${esc(it.name)}</b><small>Folder</small></div></button>`
-        : `<a class="row" href="${esc(it.url)}" target="_blank" rel="noopener">${icoFor(it)}<div><b>${esc(it.name)}</b><small>Open or download</small></div></a>`).join("");
+      list.innerHTML = items.map(it => isFolder(it)
+        ? `<button class="row" data-id="${esc(it.id)}" data-name="${esc(nameOf(it))}">${icoFor(it)}<div><b>${esc(nameOf(it))}</b><small>Folder</small></div></button>`
+        : `<a class="row" href="${esc(it.fileUrl||it.url)}" target="_blank" rel="noopener">${icoFor(it)}<div><b>${esc(nameOf(it))}</b><small>Open or download</small></div></a>`).join("");
       list.querySelectorAll("button.row").forEach(b => b.onclick = () => { stack.push({ id:b.dataset.id, name:b.dataset.name }); draw(); });
     }, e => { $("#list").innerHTML = `<div class="empty">Could not load files (${esc(e.code||"error")}).</div>`; }));
   };
@@ -317,16 +322,19 @@ function chat(){
     <h1 class="page">Online chat</h1><p class="lead">Messages are visible to everyone in the campus.</p>
     <div class="chat"><div class="msgs" id="msgs" aria-live="polite"></div>
       <form class="send" id="sendForm"><input id="msgIn" placeholder="Write a message" autocomplete="off" maxlength="1000" aria-label="Message"><button>Send</button></form></div>`;
-  unsubs.push(onSnapshot(query(collection(db,C.messages), orderBy("createdAt","desc"), limit(100)), snap => {
+  unsubs.push(onSnapshot(collection(db,C.messages), snap => {
     const box = $("#msgs"); if(!box) return;
-    box.innerHTML = snap.docs.reverse().map(d => {
-      const m = d.data(), mine = m.uid === user.uid;
+    const T = m => ms(m.timestamp ?? m.createdAt ?? m.sentAt ?? m.time);
+    box.innerHTML = snap.docs.map(d => d.data()).sort((a,b)=>T(a)-T(b)).slice(-100).map(m => {
+      m = { ...m, text:m.text ?? m.message ?? m.content, name:m.name ?? m.senderName ?? m.userName, photo:m.photo ?? m.senderPhoto ?? m.photoUrl, createdAt:T(m) };
+      const mine = (m.uid ?? m.senderId ?? m.senderEmail) === user.uid || m.senderEmail === user.email;
       const pic = m.photo ? `<img class="avatar" src="${esc(m.photo)}" alt="" referrerpolicy="no-referrer">` : `<div class="avatar"></div>`;
       return `<div class="m ${mine?"mine":""}">${pic}<div class="bubble"><small>${esc(mine?"You":m.name)} · ${ago(m.createdAt)}</small>${esc(m.text)}</div></div>`;
     }).join("") || `<div class="empty">No messages yet. Say hi.</div>`;
     box.scrollTop = box.scrollHeight;
     ls.set("seen_chat", Date.now()); counts.chat = 0; paintBadges();
-  }, ()=>{}));
+  }, e => { const b = $("#msgs"); if(b) b.innerHTML = `<div class="empty">Could not load chat (${esc(e.code||"offline")}). Check your connection.</div>`; }));
+  $("#sendForm").classList.add("hidden");
   $("#sendForm").onsubmit = async e => {
     e.preventDefault();
     const inp = $("#msgIn"), text = inp.value.trim(); if(!text) return;
